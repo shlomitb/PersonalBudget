@@ -1,0 +1,14 @@
+README.md
+pyproject.toml
+src/personal_budget/__init__.py
+src/personal_budget/app.py
+src/personal_budget/configuration.py
+src/personal_budget.egg-info/PKG-INFO
+src/personal_budget.egg-info/SOURCES.txt
+src/personal_budget.egg-info/dependency_links.txt
+src/personal_budget.egg-info/requires.txt
+src/personal_budget.egg-info/top_level.txt
+src/personal_budget/persistence/__init__.py
+src/personal_budget/persistence/connection.py
+src/personal_budget/persistence/migrations.py
+tests/test_foundation.py

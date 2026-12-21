@@ -1,0 +1,2 @@
+"""PersonalBudget local application package."""
+
