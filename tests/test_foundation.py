@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-import configparser
-import sqlite3
-from pathlib import Path
-
-import subprocess
 import pytest
-
+import sqlite3
+import subprocess
+import sys
 import tomllib
+
+from pathlib import Path
 
 from personal_budget.configuration import ConfigurationError, load_config
 from personal_budget.persistence.connection import DatabaseError, connect
 from personal_budget.persistence.migrations import CURRENT_SCHEMA_VERSION, migrate
+import personal_budget.persistence.connection as db_connection
 
 
 def test_config_uses_configured_external_data_directory(tmp_path: Path) -> None:
@@ -26,6 +26,10 @@ def test_config_uses_configured_external_data_directory(tmp_path: Path) -> None:
     assert external.is_dir()
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows default data directory behavior is Windows-specific",
+)
 def test_config_uses_windows_local_app_data_by_default(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
@@ -43,15 +47,31 @@ def test_config_rejects_project_local_path(tmp_path: Path) -> None:
         load_config(project, {"PERSONALBUDGET_DATA_DIR": str(project / "data")})
 
 
-def test_config_reports_unwritable_path_without_falling_back(tmp_path: Path) -> None:
+def test_config_reports_unwritable_path_without_falling_back(
+    tmp_path: Path,
+) -> None:
     project = tmp_path / "project"
     project.mkdir()
+
     occupied_file = tmp_path / "not-a-directory"
     occupied_file.write_text("synthetic", encoding="utf-8")
 
-    with pytest.raises(ConfigurationError, match="unavailable or not writable"):
-        load_config(project, {"PERSONALBUDGET_DATA_DIR": str(occupied_file / "child")})
+    with pytest.raises(
+        ConfigurationError,
+        match="unavailable or not writable",
+    ):
+        load_config(
+            project,
+            {
+                "PERSONALBUDGET_DATA_DIR": str(
+                    occupied_file / "child"
+                )
+            },
+        )
 
+    # The app must not silently create a database inside the project.
+    assert not (project / "personalbudget.sqlite3").exists()
+    assert not (project / "data" / "personalbudget.sqlite3").exists()
 
 def test_database_initializes_and_enforces_foreign_keys(tmp_path: Path) -> None:
     path = tmp_path / "foundation.sqlite3"
@@ -136,3 +156,39 @@ def test_gitignore_excludes_sensitive_generated_files(relative_path: str) -> Non
         check=False,
     )
     assert result.returncode == 0, f"Expected {relative_path} to be excluded by .gitignore"
+
+
+def test_unexpected_database_error_closes_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeConnection:
+        def __init__(self) -> None:
+            self.closed = False
+            self.row_factory = None
+
+        def execute(self, sql: str):
+            raise sqlite3.OperationalError(
+                "synthetic database failure"
+            )
+
+        def close(self) -> None:
+            self.closed = True
+
+    fake_connection = FakeConnection()
+
+    monkeypatch.setattr(
+        db_connection.sqlite3,
+        "connect",
+        lambda *args, **kwargs: fake_connection,
+    )
+
+    with pytest.raises(
+        DatabaseError,
+        match="local database could not be opened",
+    ):
+        db_connection.connect(
+            tmp_path / "synthetic.sqlite3"
+        )
+
+    assert fake_connection.closed

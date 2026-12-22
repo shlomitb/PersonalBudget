@@ -49,6 +49,20 @@ Run automated tests with:
 python -m pytest
 ```
 
+## Verified Development Environment
+
+- Python: 3.14.0
+- Operating system: Windows 11
+- Test framework: Pytest
+- Test result: 22 passed
+
+Verified with:
+
+```powershell
+python --version
+python -m pytest -v
+
+
 ## Local data and security
 
 By default, application data is stored in `%LOCALAPPDATA%\PersonalBudget` on
