@@ -93,8 +93,9 @@ def test_migration_is_repeatable_and_records_version(tmp_path: Path) -> None:
             "SELECT version FROM schema_migrations ORDER BY version"
         ).fetchall()
 
-    assert [row[0] for row in versions] == [CURRENT_SCHEMA_VERSION]
-
+    assert [row[0] for row in versions] == list(
+        range(1, CURRENT_SCHEMA_VERSION + 1)
+    )
 
 def test_migration_failure_is_wrapped_and_rolled_back(tmp_path: Path) -> None:
     with connect(tmp_path / "foundation.sqlite3") as connection:
