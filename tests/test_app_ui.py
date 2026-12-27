@@ -72,14 +72,9 @@ def test_transactions_page_shows_placeholder():
     )
 
 
-def test_categories_page_shows_placeholder():
+def test_categories_page_displays_management_heading():
     app = run_app()
-
     app.radio[0].set_value("Categories").run()
 
     assert not app.exception
-    assert any(
-        "Category management is not implemented yet."
-        in element.value
-        for element in app.info
-    )
+    assert any("Categories" in element.value for element in app.title)
