@@ -8,7 +8,7 @@ import sqlite3
 from personal_budget.persistence.connection import DatabaseError
 
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 def migrate(connection: sqlite3.Connection) -> int:
@@ -80,6 +80,101 @@ def migrate(connection: sqlite3.Connection) -> int:
             connection.execute(
                 "INSERT INTO schema_migrations (version) VALUES (2)"
             )
+
+            if 3 not in applied:
+                connection.execute(
+                    """
+                    CREATE TABLE transactions (
+                        id INTEGER PRIMARY KEY,
+
+                        transaction_date TEXT NOT NULL,
+                        billing_date TEXT,
+
+                        amount_minor INTEGER NOT NULL
+                            CHECK (amount_minor > 0),
+
+                        currency TEXT NOT NULL
+                            CHECK (
+                                length(currency) = 3
+                                AND currency = upper(currency)
+                            ),
+
+                        transaction_type TEXT NOT NULL
+                            CHECK (
+                                transaction_type IN (
+                                    'expense',
+                                    'income',
+                                    'refund',
+                                    'reimbursement',
+                                    'transfer',
+                                    'credit_card_payment',
+                                    'excluded',
+                                    'unclassified'
+                                )
+                            ),
+
+                        ownership TEXT NOT NULL
+                            CHECK (
+                                ownership IN ('personal', 'household')
+                            ),
+
+                        household_allocation_minor INTEGER
+                            CHECK (
+                                household_allocation_minor IS NULL
+                                OR household_allocation_minor >= 0
+                            ),
+
+                        payment_source TEXT NOT NULL
+                            CHECK (
+                                payment_source IN (
+                                    'credit_card',
+                                    'cash',
+                                    'bank_transfer',
+                                    'direct_debit',
+                                    'other',
+                                    'unknown'
+                                )
+                            ),
+
+                        category_id INTEGER
+                            REFERENCES categories(id),
+
+                        description TEXT NOT NULL DEFAULT '',
+                        notes TEXT NOT NULL DEFAULT '',
+
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+                        CHECK (
+                            ownership = 'household'
+                            OR household_allocation_minor IS NULL
+                        ),
+
+                        CHECK (
+                            household_allocation_minor IS NULL
+                            OR household_allocation_minor <= amount_minor
+                        )
+                    )
+                    """
+                )
+
+                connection.execute(
+                    """
+                    CREATE INDEX idx_transactions_date
+                    ON transactions(transaction_date)
+                    """
+                )
+
+                connection.execute(
+                    """
+                    CREATE INDEX idx_transactions_category
+                    ON transactions(category_id)
+                    """
+                )
+
+                connection.execute(
+                    "INSERT INTO schema_migrations (version) VALUES (3)"
+                )
+                applied.add(3)
 
         connection.commit()
         return CURRENT_SCHEMA_VERSION
