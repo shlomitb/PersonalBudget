@@ -1,3 +1,4 @@
+
 """Initial localhost-only Streamlit application screen."""
 
 from pathlib import Path
@@ -12,7 +13,6 @@ from personal_budget.persistence.migrations import migrate
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 
 st.set_page_config(page_title="PersonalBudget", page_icon="💰")
-st.title("PersonalBudget")
 
 try:
     config = load_config(PROJECT_DIR)
@@ -28,6 +28,30 @@ except (ConfigurationError, DatabaseError):
     )
     st.stop()
 
-st.success("Local application foundation is operational.")
-st.caption(f"Database schema version: {schema_version}")
-st.info("Transaction, import, reporting, and budgeting features will be added in later phases.")
+st.sidebar.title("PersonalBudget")
+
+page = st.sidebar.radio(
+    "Navigation",
+    ["Home", "Transactions", "Categories"],
+)
+
+if page == "Home":
+    st.title("Welcome to PersonalBudget")
+    st.write(
+        "Your local application for managing personal "
+        "and household expenses."
+    )
+    st.success("Local application foundation is operational.")
+    st.caption(f"Database schema version: {schema_version}")
+    st.info(
+        "Use the sidebar to navigate. Transaction and "
+        "category management will be added next."
+    )
+
+elif page == "Transactions":
+    st.title("Transactions")
+    st.info("Transaction management is not implemented yet.")
+
+elif page == "Categories":
+    st.title("Categories")
+    st.info("Category management is not implemented yet.")
