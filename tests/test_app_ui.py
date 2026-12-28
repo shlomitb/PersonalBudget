@@ -59,17 +59,24 @@ def test_navigation_has_three_sections():
     ]
 
 
-def test_transactions_page_shows_placeholder():
+def test_transactions_page_displays_transaction_entry_form():
     app = run_app()
 
     app.radio[0].set_value("Transactions").run()
 
     assert not app.exception
+
     assert any(
-        "Transaction management is not implemented yet."
-        in element.value
-        for element in app.info
+        "Transactions" in element.value
+        for element in app.title
     )
+
+    assert any(
+        "Add Transaction" in element.value
+        for element in app.subheader
+    )
+
+    assert app.selectbox(key="transaction_type")
 
 
 def test_categories_page_displays_management_heading():

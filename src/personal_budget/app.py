@@ -1,6 +1,8 @@
 
 """Local Streamlit application for PersonalBudget."""
 
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import streamlit as st
@@ -13,9 +15,32 @@ from personal_budget.categories import (
 from personal_budget.configuration import ConfigurationError, load_config
 from personal_budget.persistence.connection import DatabaseError, connect
 from personal_budget.persistence.migrations import migrate
+from personal_budget.transactions import create_transaction
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
+
+def amount_to_minor_units(value: str, allow_zero: bool = False) -> int:
+    """Convert a decimal amount into integer minor currency units."""
+
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Please enter an amount.")
+
+    try:
+        amount = Decimal(value.strip())
+    except InvalidOperation as exc:
+        raise ValueError("Amount must be a valid number.") from exc
+
+    if not amount.is_finite():
+        raise ValueError("Amount must be a valid finite number.")
+
+    if amount < 0 or (amount == 0 and not allow_zero):
+        raise ValueError("Amount must be positive.")
+
+    if amount.as_tuple().exponent < -2:
+        raise ValueError("Amount cannot have more than two decimal places.")
+
+    return int(amount * 100)
 
 st.set_page_config(page_title="PersonalBudget", page_icon="💰")
 
@@ -56,9 +81,261 @@ if page == "Home":
         "category management will be added next."
     )
 
+
 elif page == "Transactions":
     st.title("Transactions")
-    st.info("Transaction management is not implemented yet.")
+    st.subheader("Add Transaction")
+
+    # Load active categories for the transaction form.
+    connection = connect(config.database_path)
+
+    try:
+        category_rows = connection.execute(
+            """
+            SELECT
+                c.id,
+                c.name,
+                c.category_type,
+                c.parent_id,
+                p.name AS parent_name
+            FROM categories AS c
+            LEFT JOIN categories AS p
+                ON p.id = c.parent_id
+            WHERE c.is_active = 1
+            ORDER BY c.category_type, c.parent_id, c.name
+            """
+        ).fetchall()
+
+    except DatabaseError:
+        st.error("Could not load categories.")
+        st.stop()
+
+    finally:
+        connection.close()
+
+    # Transaction type and ownership are outside the form
+    # so the other fields can respond immediately.
+    transaction_type_options = {
+        "Expense": "expense",
+        "Income": "income",
+        "Refund": "refund",
+        "Reimbursement": "reimbursement",
+        "Transfer": "transfer",
+        "Credit-card payment": "credit_card_payment",
+        "Excluded": "excluded",
+        "Unclassified": "unclassified",
+    }
+
+    transaction_type_label = st.selectbox(
+        "Transaction Type:",
+        list(transaction_type_options),
+        key="transaction_type",
+    )
+
+    transaction_type = transaction_type_options[transaction_type_label]
+
+    ownership_options = {
+        "Personal": "personal",
+        "Household": "household",
+    }
+
+    ownership_label = st.selectbox(
+        "Ownership:",
+        list(ownership_options),
+        key="transaction_ownership",
+    )
+
+    ownership = ownership_options[ownership_label]
+
+    # Determine whether this transaction requires a category.
+    category_type = None
+
+    if transaction_type in {"expense", "refund", "reimbursement"}:
+        category_type = "expense"
+    elif transaction_type == "income":
+        category_type = "income"
+
+    selected_category = None
+    category_options = []
+
+    if category_type is not None:
+        category_options = [
+            {
+                "id": category["id"],
+                "name": category["name"],
+                "parent_id": category["parent_id"],
+                "parent_name": category["parent_name"],
+            }
+            for category in category_rows
+            if category["category_type"] == category_type
+        ]
+
+        if category_options:
+            def format_transaction_category(category):
+                if category["parent_id"] is None:
+                    return category["name"]
+
+                return (
+                    f"{category['parent_name']} → "
+                    f"{category['name']}"
+                )
+
+            selected_category = st.selectbox(
+                "Category:",
+                category_options,
+                format_func=format_transaction_category,
+                key="transaction_category",
+            )
+        else:
+            st.warning(
+                f"No active {category_type} categories are available. "
+                "Create a category before entering this transaction."
+            )
+
+    # Reset billing date controls after a successful save.
+    # This runs before the widgets are created.
+    if st.session_state.pop("reset_transaction_billing_date", False):
+        st.session_state["transaction_has_billing_date"] = False
+        st.session_state["transaction_billing_date"] = date.today()
+
+    # Display the success message after the page reruns.
+    if st.session_state.pop("transaction_saved_message", False):
+        st.success("Transaction saved successfully.")
+
+    # Optional billing date.
+    has_billing_date = st.checkbox(
+        "Enter a billing date",
+        key="transaction_has_billing_date",
+    )
+
+    billing_date = None
+
+    if has_billing_date:
+        billing_date = st.date_input(
+            "Billing Date:",
+            value=date.today(),
+            key="transaction_billing_date",
+        )
+
+    # The amount and remaining fields are inside the form.
+    with st.form("transaction_creation_form", clear_on_submit=True):
+
+        transaction_date = st.date_input(
+            "Transaction Date:",
+            value=date.today(),
+            key="transaction_date",
+        )
+
+        amount_text = st.text_input(
+            "Amount:",
+            key="transaction_amount",
+            placeholder="For example: 125.50",
+        )
+
+        currency = st.selectbox(
+            "Currency:",
+            ["ILS", "USD"],
+            key="transaction_currency",
+        )
+
+        payment_source_options = {
+            "Credit card": "credit_card",
+            "Cash": "cash",
+            "Bank transfer": "bank_transfer",
+            "Direct debit": "direct_debit",
+            "Other": "other",
+            "Unknown": "unknown",
+        }
+
+        payment_source_label = st.selectbox(
+            "Payment Source:",
+            list(payment_source_options),
+            key="transaction_payment_source",
+        )
+
+        payment_source = payment_source_options[payment_source_label]
+
+        household_allocation_text = None
+
+        if ownership == "household":
+            household_allocation_text = st.text_input(
+                "Household Allocation:",
+                key="transaction_household_allocation",
+                placeholder="Optional amount",
+            )
+
+        description = st.text_input(
+            "Description:",
+            key="transaction_description",
+        )
+
+        notes = st.text_area(
+            "Notes:",
+            key="transaction_notes",
+        )
+
+        submitted = st.form_submit_button("Save Transaction")
+
+        if submitted:
+            try:
+                amount_minor = amount_to_minor_units(amount_text)
+
+                household_allocation_minor = None
+
+                if (
+                    ownership == "household"
+                    and household_allocation_text
+                    and household_allocation_text.strip()
+                ):
+                    household_allocation_minor = amount_to_minor_units(
+                        household_allocation_text,
+                        allow_zero=True,
+                    )
+
+                if category_type is not None and selected_category is None:
+                    raise ValueError(
+                        f"An active {category_type} category is required."
+                    )
+
+                connection = connect(config.database_path)
+
+                try:
+                    create_transaction(
+                        connection,
+                        transaction_date=transaction_date.isoformat(),
+                        billing_date=(
+                            billing_date.isoformat()
+                            if billing_date is not None
+                            else None
+                        ),
+                        amount_minor=amount_minor,
+                        currency=currency,
+                        transaction_type=transaction_type,
+                        ownership=ownership,
+                        payment_source=payment_source,
+                        category_id=(
+                            selected_category["id"]
+                            if selected_category is not None
+                            else None
+                        ),
+                        household_allocation_minor=household_allocation_minor,
+                        description=description,
+                        notes=notes,
+                    )
+
+                finally:
+                    connection.close()
+
+                st.session_state["reset_transaction_billing_date"] = True
+                st.session_state["transaction_saved_message"] = True
+                st.rerun()
+
+            except ValueError as exc:
+                st.error(str(exc))
+
+            except DatabaseError:
+                st.error("Could not save the transaction.")
+
 
 elif page == "Categories":
     st.title("Categories")
