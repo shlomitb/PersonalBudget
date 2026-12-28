@@ -9,6 +9,7 @@ from personal_budget.categories import create_category
 from personal_budget.configuration import load_config
 from personal_budget.persistence.connection import connect
 from personal_budget.persistence.migrations import migrate
+from personal_budget.transactions import create_transaction
 
 
 APP_PATH = (
@@ -35,7 +36,10 @@ def run_transactions_app(monkeypatch, tmp_path):
     finally:
         connection.close()
 
-    app = AppTest.from_file(str(APP_PATH)).run()
+    app = AppTest.from_file(
+        str(APP_PATH),
+        default_timeout=15,
+    ).run()
     app.radio[0].set_value("Transactions").run()
 
     return app, data_dir
@@ -53,6 +57,42 @@ def create_test_category(data_dir, name, category_type="expense",
             name,
             category_type,
             parent_id,
+        )
+    finally:
+        connection.close()
+
+
+def create_test_transaction(
+    data_dir,
+    *,
+    transaction_date,
+    amount_minor,
+    currency="ILS",
+    transaction_type="expense",
+    ownership="personal",
+    payment_source="credit_card",
+    category_id=None,
+    billing_date=None,
+    description="",
+    notes="",
+):
+    """Create a transaction in the isolated test database."""
+
+    connection = connect(data_dir / "personalbudget.sqlite3")
+
+    try:
+        return create_transaction(
+            connection,
+            transaction_date=transaction_date,
+            amount_minor=amount_minor,
+            currency=currency,
+            transaction_type=transaction_type,
+            ownership=ownership,
+            payment_source=payment_source,
+            category_id=category_id,
+            billing_date=billing_date,
+            description=description,
+            notes=notes,
         )
     finally:
         connection.close()
@@ -286,3 +326,189 @@ def test_billing_date_is_saved_and_reset_after_transaction(
         widget.key != "transaction_billing_date"
         for widget in app.date_input
     )
+
+
+def test_transaction_list_shows_empty_message(monkeypatch, tmp_path):
+    app, _ = run_transactions_app(monkeypatch, tmp_path)
+
+    assert any(
+        "No transactions recorded yet." in element.value
+        for element in app.info
+    )
+
+
+def test_saved_transaction_appears_in_list(monkeypatch, tmp_path):
+    app, data_dir = run_transactions_app(monkeypatch, tmp_path)
+
+    category_id = create_test_category(data_dir, "Groceries")
+
+    create_test_transaction(
+        data_dir,
+        transaction_date="2026-12-20",
+        amount_minor=4275,
+        currency="USD",
+        category_id=category_id,
+        description="Weekly groceries",
+        billing_date="2026-12-25",
+    )
+
+    app.run()
+
+    assert not app.exception, app.exception
+    assert len(app.dataframe) > 0, (
+        f"No dataframe was rendered. "
+        f"Info messages: {[item.value for item in app.info]}"
+    )
+
+    table = app.dataframe[0].value
+
+    assert len(table) == 1
+    assert table.iloc[0]["Date"] == "2026-12-20"
+    assert table.iloc[0]["Description"] == "Weekly groceries"
+    assert table.iloc[0]["Type"] == "Expense"
+    assert table.iloc[0]["Category"] == "Groceries"
+    assert table.iloc[0]["Ownership"] == "Personal"
+    assert table.iloc[0]["Payment Source"] == "Credit card"
+    assert table.iloc[0]["Amount"] == "$42.75"
+    assert table.iloc[0]["Billing Date"] == "2026-12-25"
+
+
+def test_transactions_are_sorted_newest_first(monkeypatch, tmp_path):
+    app, data_dir = run_transactions_app(monkeypatch, tmp_path)
+
+    category_id = create_test_category(data_dir, "Groceries")
+
+    create_test_transaction(
+        data_dir,
+        transaction_date="2026-12-10",
+        amount_minor=5000,
+        category_id=category_id,
+        description="Older transaction",
+    )
+
+    create_test_transaction(
+        data_dir,
+        transaction_date="2026-12-20",
+        amount_minor=7500,
+        category_id=category_id,
+        description="Newer transaction",
+    )
+
+    app.run()
+
+    assert not app.exception, app.exception
+    assert len(app.dataframe) > 0, (
+        f"No dataframe was rendered. "
+        f"Info messages: {[item.value for item in app.info]}"
+    )
+
+    table = app.dataframe[0].value
+
+    assert list(table["Date"]) == [
+        "2026-12-20",
+        "2026-12-10",
+    ]
+
+    assert list(table["Description"]) == [
+        "Newer transaction",
+        "Older transaction",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("transaction_type", "expected_type"),
+    [
+        ("refund", "Refund"),
+        ("reimbursement", "Reimbursement"),
+    ],
+)
+def test_refunds_and_reimbursements_display_negative_amounts(
+    monkeypatch,
+    tmp_path,
+    transaction_type,
+    expected_type,
+):
+    app, data_dir = run_transactions_app(monkeypatch, tmp_path)
+
+    category_id = create_test_category(data_dir, "Groceries")
+
+    create_test_transaction(
+        data_dir,
+        transaction_date="2026-12-20",
+        amount_minor=2500,
+        currency="ILS",
+        transaction_type=transaction_type,
+        category_id=category_id,
+        description="Money returned",
+    )
+
+    app.run()
+
+    assert not app.exception, app.exception
+    assert len(app.dataframe) > 0, (
+        f"No dataframe was rendered. "
+        f"Info messages: {[item.value for item in app.info]}"
+    )
+
+    table = app.dataframe[0].value
+
+    assert table.iloc[0]["Type"] == expected_type
+    assert table.iloc[0]["Amount"] == "-₪25.00"
+
+
+@pytest.mark.parametrize(
+    ("transaction_type", "expected_payment_source"),
+    [
+        ("Credit-card payment", "Credit card"),
+        ("Transfer", "Bank transfer"),
+    ],
+)
+def test_special_transaction_types_restrict_payment_source(
+    monkeypatch,
+    tmp_path,
+    transaction_type,
+    expected_payment_source,
+):
+    app, _ = run_transactions_app(monkeypatch, tmp_path)
+
+    app.selectbox(key="transaction_type").set_value(
+        transaction_type
+    ).run()
+
+    payment_source = app.selectbox(key="transaction_payment_source")
+
+    assert payment_source.options == [expected_payment_source]
+    assert payment_source.value == expected_payment_source
+
+@pytest.mark.parametrize(
+    "transaction_type",
+    [
+        "Expense",
+        "Income",
+        "Refund",
+        "Reimbursement",
+        "Excluded",
+        "Unclassified",
+    ],
+)
+def test_other_transaction_types_keep_all_payment_sources(
+    monkeypatch,
+    tmp_path,
+    transaction_type,
+):
+    app, _ = run_transactions_app(monkeypatch, tmp_path)
+
+    app.selectbox(key="transaction_type").set_value(
+        transaction_type
+    ).run()
+
+    payment_source = app.selectbox(key="transaction_payment_source")
+
+    assert payment_source.options == [
+        "Credit card",
+        "Cash",
+        "Bank transfer",
+        "Direct debit",
+        "Other",
+        "Unknown",
+    ]

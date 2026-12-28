@@ -94,6 +94,22 @@ def create_transaction(
         raise ValueError("Invalid payment source.")
 
     if (
+            transaction_type == "credit_card_payment"
+            and payment_source != "credit_card"
+    ):
+        raise ValueError(
+            "Credit-card payments must use credit card as the payment source."
+        )
+
+    if (
+            transaction_type == "transfer"
+            and payment_source != "bank_transfer"
+    ):
+        raise ValueError(
+            "Transfers must use bank transfer as the payment source."
+        )
+
+    if (
         not isinstance(currency, str)
         or len(currency) != 3
         or not currency.isalpha()

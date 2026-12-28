@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from personal_budget.categories import (
@@ -217,6 +218,43 @@ elif page == "Transactions":
             key="transaction_billing_date",
         )
 
+    # Payment source options depend on transaction type.
+    payment_source_options = {
+        "Credit card": "credit_card",
+        "Cash": "cash",
+        "Bank transfer": "bank_transfer",
+        "Direct debit": "direct_debit",
+        "Other": "other",
+        "Unknown": "unknown",
+    }
+
+    if transaction_type == "credit_card_payment":
+        allowed_payment_sources = ["Credit card"]
+
+    elif transaction_type == "transfer":
+        allowed_payment_sources = ["Bank transfer"]
+
+    else:
+        allowed_payment_sources = list(payment_source_options)
+
+    # Reset the selection if it is no longer valid.
+    current_payment_source = st.session_state.get(
+        "transaction_payment_source"
+    )
+
+    if current_payment_source not in allowed_payment_sources:
+        st.session_state["transaction_payment_source"] = (
+            allowed_payment_sources[0]
+        )
+
+    payment_source_label = st.selectbox(
+        "Payment Source:",
+        allowed_payment_sources,
+        key="transaction_payment_source",
+    )
+
+    payment_source = payment_source_options[payment_source_label]
+
     # The amount and remaining fields are inside the form.
     with st.form("transaction_creation_form", clear_on_submit=True):
 
@@ -237,23 +275,6 @@ elif page == "Transactions":
             ["ILS", "USD"],
             key="transaction_currency",
         )
-
-        payment_source_options = {
-            "Credit card": "credit_card",
-            "Cash": "cash",
-            "Bank transfer": "bank_transfer",
-            "Direct debit": "direct_debit",
-            "Other": "other",
-            "Unknown": "unknown",
-        }
-
-        payment_source_label = st.selectbox(
-            "Payment Source:",
-            list(payment_source_options),
-            key="transaction_payment_source",
-        )
-
-        payment_source = payment_source_options[payment_source_label]
 
         household_allocation_text = None
 
@@ -336,6 +357,148 @@ elif page == "Transactions":
             except DatabaseError:
                 st.error("Could not save the transaction.")
 
+
+    # --------------------------------------------------
+    # Display saved transactions
+    # --------------------------------------------------
+
+    st.divider()
+    st.subheader("Recorded Transactions")
+
+    connection = connect(config.database_path)
+
+    try:
+        transaction_rows = connection.execute(
+            """
+            SELECT
+                t.id,
+                t.transaction_date,
+                t.billing_date,
+                t.amount_minor,
+                t.currency,
+                t.transaction_type,
+                t.ownership,
+                t.payment_source,
+                t.description,
+                c.name AS category_name,
+                c.parent_id,
+                p.name AS parent_name
+            FROM transactions AS t
+            LEFT JOIN categories AS c
+                ON t.category_id = c.id
+            LEFT JOIN categories AS p
+                ON c.parent_id = p.id
+            ORDER BY t.transaction_date DESC, t.id DESC
+            """
+        ).fetchall()
+
+    except DatabaseError:
+        st.error("Could not load transactions.")
+        st.stop()
+
+    finally:
+        connection.close()
+
+    if not transaction_rows:
+        st.info("No transactions recorded yet.")
+
+    else:
+        transaction_type_labels = {
+            "expense": "Expense",
+            "income": "Income",
+            "refund": "Refund",
+            "reimbursement": "Reimbursement",
+            "transfer": "Transfer",
+            "credit_card_payment": "Credit-card payment",
+            "excluded": "Excluded",
+            "unclassified": "Unclassified",
+        }
+
+        payment_source_labels = {
+            "credit_card": "Credit card",
+            "cash": "Cash",
+            "bank_transfer": "Bank transfer",
+            "direct_debit": "Direct debit",
+            "other": "Other",
+            "unknown": "Unknown",
+        }
+
+        display_rows = []
+
+        for transaction in transaction_rows:
+            # Format the category, including its parent when applicable.
+            if transaction["category_name"] is None:
+                category_display = "—"
+
+            elif transaction["parent_id"] is not None:
+                category_display = (
+                    f"{transaction['parent_name']} → "
+                    f"{transaction['category_name']}"
+                )
+
+            else:
+                category_display = transaction["category_name"]
+
+            # Format the amount without converting currencies.
+            amount = (
+                Decimal(transaction["amount_minor"])
+                / Decimal(100)
+            )
+
+            amount_text = f"{amount:,.2f}"
+
+            currency_symbol = {
+                "ILS": "₪",
+                "USD": "$",
+            }.get(transaction["currency"], transaction["currency"] + " ")
+
+            if transaction["transaction_type"] in {
+                "refund",
+                "reimbursement",
+            }:
+                formatted_amount = f"-{currency_symbol}{amount_text}"
+            else:
+                formatted_amount = f"{currency_symbol}{amount_text}"
+
+            display_rows.append(
+                {
+                    "Date": transaction["transaction_date"],
+                    "Description": transaction["description"] or "",
+                    "Type": transaction_type_labels[
+                        transaction["transaction_type"]
+                    ],
+                    "Category": category_display,
+                    "Ownership": transaction["ownership"].title(),
+                    "Payment Source": payment_source_labels[
+                        transaction["payment_source"]
+                    ],
+                    "Amount": formatted_amount,
+                    "Billing Date": transaction["billing_date"] or "—",
+                }
+            )
+
+        columns = [
+            "Date",
+            "Amount",
+            "Type",
+            "Description",
+            "Category",
+            "Ownership",
+            "Payment Source",
+            "Billing Date",
+        ]
+
+        transactions_df = pd.DataFrame(
+            display_rows,
+            columns=columns,
+        )
+
+        st.dataframe(
+            transactions_df,
+            key="transactions_table",
+            hide_index=True,
+            use_container_width=True,
+        )
 
 elif page == "Categories":
     st.title("Categories")

@@ -208,3 +208,63 @@ def test_delete_transaction(connection):
 def test_delete_unknown_transaction_is_rejected(connection):
     with pytest.raises(ValueError):
         delete_transaction(connection, 9999)
+
+
+@pytest.mark.parametrize(
+    ("transaction_type", "payment_source"),
+    [
+        ("credit_card_payment", "cash"),
+        ("credit_card_payment", "bank_transfer"),
+        ("credit_card_payment", "direct_debit"),
+        ("transfer", "credit_card"),
+        ("transfer", "cash"),
+        ("transfer", "direct_debit"),
+    ],
+)
+
+
+def test_special_transaction_types_reject_invalid_payment_sources(
+    connection,
+    transaction_type,
+    payment_source,
+):
+    with pytest.raises(ValueError):
+        create_transaction(
+            connection,
+            transaction_date="2026-12-27",
+            amount_minor=10000,
+            currency="ILS",
+            transaction_type=transaction_type,
+            ownership="personal",
+            payment_source=payment_source,
+        )
+
+
+@pytest.mark.parametrize(
+    ("transaction_type", "payment_source"),
+    [
+        ("credit_card_payment", "credit_card"),
+        ("transfer", "bank_transfer"),
+    ],
+)
+def test_special_transaction_types_accept_correct_payment_sources(
+    connection,
+    transaction_type,
+    payment_source,
+):
+    transaction_id = create_transaction(
+        connection,
+        transaction_date="2026-12-27",
+        amount_minor=10000,
+        currency="ILS",
+        transaction_type=transaction_type,
+        ownership="personal",
+        payment_source=payment_source,
+    )
+
+    row = connection.execute(
+        "SELECT payment_source FROM transactions WHERE id = ?",
+        (transaction_id,),
+    ).fetchone()
+
+    assert row["payment_source"] == payment_source
