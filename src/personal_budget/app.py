@@ -5,7 +5,11 @@ from pathlib import Path
 
 import streamlit as st
 
-from personal_budget.categories import create_category, rename_category
+from personal_budget.categories import (
+    create_category,
+    deactivate_category,
+    rename_category,
+)
 from personal_budget.configuration import ConfigurationError, load_config
 from personal_budget.persistence.connection import DatabaseError, connect
 from personal_budget.persistence.migrations import migrate
@@ -203,6 +207,90 @@ elif page == "Categories":
 
 
     st.divider()
+
+
+    st.divider()
+    st.subheader("Deactivate Category")
+
+    active_category_options = [
+        {
+            "id": category["id"],
+            "name": category["name"],
+            "category_type": category["category_type"],
+            "parent_id": category["parent_id"],
+        }
+        for category in categories
+        if category["is_active"]
+    ]
+
+    if not active_category_options:
+        st.caption("There are no active categories to deactivate.")
+
+    else:
+
+        def format_deactivation_category(category):
+            category_type_label = category["category_type"].title()
+
+            if category["parent_id"] is None:
+                return f"{category_type_label}: {category['name']}"
+
+            parent = next(
+                (
+                    item
+                    for item in categories
+                    if item["id"] == category["parent_id"]
+                ),
+                None,
+            )
+
+            parent_name = parent["name"] if parent else "Unknown parent"
+
+            return (
+                f"{category_type_label}: "
+                f"{parent_name} → {category['name']}"
+            )
+
+        selected_category = st.selectbox(
+            "Select category to deactivate",
+            active_category_options,
+            format_func=format_deactivation_category,
+            key="deactivate_category_selection",
+        )
+
+        with st.form("deactivate_category_form"):
+            confirmed = st.checkbox(
+                "I understand this category will no longer "
+                "be available for new transactions.",
+                key="confirm_deactivate_category",
+            )
+
+            submitted = st.form_submit_button("Deactivate Category")
+
+            if submitted:
+                if not confirmed:
+                    st.error("Please confirm before deactivating the category.")
+
+                else:
+                    connection = connect(config.database_path)
+
+                    try:
+                        deactivate_category(
+                            connection,
+                            selected_category["id"],
+                        )
+
+                        st.success("Category deactivated successfully.")
+                        st.rerun()
+
+                    except ValueError as exc:
+                        st.error(str(exc))
+
+                    except DatabaseError:
+                        st.error("Could not deactivate the category.")
+
+                    finally:
+                        connection.close()
+
 
     st.divider()
     st.subheader("Add Category")

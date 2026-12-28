@@ -319,3 +319,105 @@ def test_rename_blank_category_displays_error(monkeypatch, tmp_path):
         connection.close()
 
     assert category["name"] == "Food"
+
+
+def test_deactivate_category_through_ui(monkeypatch, tmp_path):
+    app, data_dir = run_app(monkeypatch, tmp_path)
+
+    category_id = create_test_category(data_dir, "Food")
+
+    app.run()
+
+    app.selectbox(key="deactivate_category_selection").set_value(
+        "Expense: Food"
+    )
+
+    app.checkbox(key="confirm_deactivate_category").check()
+
+    app.button(
+        key="FormSubmitter:deactivate_category_form-Deactivate Category"
+    ).click().run()
+
+    assert not app.exception
+
+    connection = connect(data_dir / "personalbudget.sqlite3")
+    try:
+        category = connection.execute(
+            "SELECT is_active FROM categories WHERE id = ?",
+            (category_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert category["is_active"] == 0
+
+
+def test_deactivate_parent_with_active_subcategory_through_ui(
+    monkeypatch, tmp_path
+):
+    app, data_dir = run_app(monkeypatch, tmp_path)
+
+    parent_id = create_test_category(data_dir, "Home")
+
+    create_test_category(
+        data_dir, "Electricity", parent_id=parent_id
+    )
+
+    app.run()
+
+    app.selectbox(key="deactivate_category_selection").set_value(
+        "Expense: Home"
+    )
+
+    app.checkbox(key="confirm_deactivate_category").check()
+
+    app.button(
+        key="FormSubmitter:deactivate_category_form-Deactivate Category"
+    ).click().run()
+
+    assert not app.exception
+    assert len(app.error) > 0
+
+    connection = connect(data_dir / "personalbudget.sqlite3")
+    try:
+        category = connection.execute(
+            "SELECT is_active FROM categories WHERE id = ?",
+            (parent_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert category["is_active"] == 1
+
+
+def test_deactivate_category_requires_confirmation(
+    monkeypatch, tmp_path
+):
+    app, data_dir = run_app(monkeypatch, tmp_path)
+
+    category_id = create_test_category(data_dir, "Food")
+
+    app.run()
+
+    app.selectbox(key="deactivate_category_selection").set_value(
+        "Expense: Food"
+    )
+
+    # Do not check the confirmation checkbox.
+    app.button(
+        key="FormSubmitter:deactivate_category_form-Deactivate Category"
+    ).click().run()
+
+    assert not app.exception
+    assert len(app.error) > 0
+
+    connection = connect(data_dir / "personalbudget.sqlite3")
+    try:
+        category = connection.execute(
+            "SELECT is_active FROM categories WHERE id = ?",
+            (category_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert category["is_active"] == 1

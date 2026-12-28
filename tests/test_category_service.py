@@ -311,3 +311,41 @@ def test_rename_subcategory_preserves_parent_and_type(connection):
     assert category["parent_id"] == parent_id
     assert category["category_type"] == "expense"
     assert category["id"] == category_id
+
+
+def test_deactivate_parent_with_active_subcategory_is_rejected(connection):
+    parent_id = create_category(connection, "Home", "expense")
+
+    child_id = create_category(
+        connection,
+        "Electricity",
+        "expense",
+        parent_id,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="active subcategories",
+    ):
+        deactivate_category(connection, parent_id)
+
+    # Neither category should have been deactivated.
+    assert get_category(connection, parent_id)["is_active"] == 1
+    assert get_category(connection, child_id)["is_active"] == 1
+
+
+def test_deactivate_parent_after_deactivating_subcategory(connection):
+    parent_id = create_category(connection, "Home", "expense")
+
+    child_id = create_category(
+        connection,
+        "Electricity",
+        "expense",
+        parent_id,
+    )
+
+    deactivate_category(connection, child_id)
+    deactivate_category(connection, parent_id)
+
+    assert get_category(connection, parent_id)["is_active"] == 0
+    assert get_category(connection, child_id)["is_active"] == 0

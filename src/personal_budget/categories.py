@@ -98,6 +98,23 @@ def deactivate_category(
     try:
         connection.execute("BEGIN IMMEDIATE")
 
+        # Prevent deactivating a parent that has active subcategories.
+        active_children = connection.execute(
+            """
+            SELECT id
+            FROM categories
+            WHERE parent_id = ?
+              AND is_active = 1
+            LIMIT 1
+            """,
+            (category_id,),
+        ).fetchone()
+
+        if active_children is not None:
+            raise ValueError(
+                "Cannot deactivate a category while it has active subcategories."
+            )
+
         cursor = connection.execute(
             """
             UPDATE categories
@@ -120,7 +137,6 @@ def deactivate_category(
     except sqlite3.Error as exc:
         connection.rollback()
         raise DatabaseError("Failed to deactivate category.") from exc
-
 
 
 def rename_category(
