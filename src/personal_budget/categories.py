@@ -120,3 +120,50 @@ def deactivate_category(
     except sqlite3.Error as exc:
         connection.rollback()
         raise DatabaseError("Failed to deactivate category.") from exc
+
+
+
+def rename_category(
+    connection: sqlite3.Connection,
+    category_id: int,
+    new_name: str,
+) -> None:
+    """Rename a category while preserving its historical associations."""
+
+    if not isinstance(new_name, str) or not new_name.strip():
+        raise ValueError("Category name cannot be blank.")
+
+    new_name = new_name.strip()
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+
+        cursor = connection.execute(
+            """
+            UPDATE categories
+            SET name = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (new_name, category_id),
+        )
+
+        if cursor.rowcount == 0:
+            raise ValueError("Category does not exist.")
+
+        connection.commit()
+
+    except ValueError:
+        connection.rollback()
+        raise
+
+    except sqlite3.IntegrityError as exc:
+        connection.rollback()
+        raise ValueError(
+            "Category name already exists at this level, "
+            "or the category violates a database constraint."
+        ) from exc
+
+    except sqlite3.Error as exc:
+        connection.rollback()
+        raise DatabaseError("Failed to rename category.") from exc

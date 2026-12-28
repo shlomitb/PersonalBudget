@@ -18,7 +18,6 @@ APP_PATH = (
 )
 
 
-
 def run_app(monkeypatch, tmp_path, page="Categories"):
     data_dir = tmp_path / "personal_budget_data"
     data_dir.mkdir(exist_ok=True)
@@ -26,7 +25,7 @@ def run_app(monkeypatch, tmp_path, page="Categories"):
     monkeypatch.setenv("PERSONALBUDGET_DATA_DIR", str(data_dir))
 
     config = load_config(APP_PATH.parents[2])
-    print("TEST DATABASE PATH:", config.database_path)
+    # print("TEST DATABASE PATH:", config.database_path)
     connection = connect(config.database_path)
 
     try:
@@ -40,6 +39,21 @@ def run_app(monkeypatch, tmp_path, page="Categories"):
         app.radio[0].set_value(page).run()
 
     return app, data_dir
+
+
+def create_test_category(data_dir, name, category_type="expense", parent_id=None):
+    connection = connect(data_dir / "personalbudget.sqlite3")
+
+    try:
+        return create_category(
+            connection,
+            name,
+            category_type,
+            parent_id,
+        )
+    finally:
+        connection.close()
+
 
 def test_categories_page_renders_without_exception(monkeypatch, tmp_path):
     app, _ = run_app(monkeypatch, tmp_path)
@@ -102,23 +116,28 @@ def test_create_subcategory(monkeypatch, tmp_path):
     finally:
         connection.close()
 
-    # Select subcategory mode and submit the form to trigger a rerun.
+    # Select Subcategory mode.
+    # The parent selector should now appear immediately because
+    # the category level selector is outside the form.
     app.selectbox(key="category_level").set_value(
         "Subcategory"
-    )
+    ).run()
 
-    app.button[0].click().run()
+    # Verify that the parent selector is visible.
+    assert app.selectbox(key="parent_category")
 
-    # The parent selector should now be visible.
-    assert len(app.selectbox) == 3
-
-    app.selectbox[2].set_value("Food")
+    # Select the parent and enter the new subcategory name.
+    app.selectbox(key="parent_category").set_value("Food")
     app.text_input(key="category_name").set_value("Restaurants")
 
-    app.button[0].click().run()
+    # Submit the form.
+    app.button(
+        key="FormSubmitter:category_creation_form-Add Category"
+    ).click().run()
 
     assert not app.exception
 
+    # Verify that the subcategory was saved with the correct parent.
     connection = connect(data_dir / "personalbudget.sqlite3")
 
     try:
@@ -134,8 +153,6 @@ def test_create_subcategory(monkeypatch, tmp_path):
 
     assert category is not None
     assert category["parent_id"] == parent_id
-
-
 
 
 def test_blank_category_name_displays_validation_error(
@@ -161,3 +178,144 @@ def test_new_category_appears_in_category_list(monkeypatch, tmp_path):
     )
 
     assert "Utilities" in displayed_text
+
+
+
+def test_rename_top_level_category_through_ui(monkeypatch, tmp_path):
+    app, data_dir = run_app(monkeypatch, tmp_path)
+
+    category_id = create_test_category(data_dir, "Food")
+
+    # Reload the app so the new category appears in the selector.
+    app.run()
+
+    app.selectbox(key="rename_category_selection").set_value(
+        "Expense: Food"
+    ).run()
+
+    app.text_input(
+        key=f"rename_category_name_{category_id}"
+    ).set_value("Groceries")
+
+    app.button(
+        key="FormSubmitter:rename_category_form-Rename Category"
+    ).click().run()
+
+    assert not app.exception
+
+    connection = connect(data_dir / "personalbudget.sqlite3")
+    try:
+        category = connection.execute(
+            "SELECT name FROM categories WHERE id = ?",
+            (category_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert category["name"] == "Groceries"
+
+
+def test_rename_subcategory_through_ui(monkeypatch, tmp_path):
+    app, data_dir = run_app(monkeypatch, tmp_path)
+
+    parent_id = create_test_category(data_dir, "Home")
+    child_id = create_test_category(
+        data_dir, "Electricity", parent_id=parent_id
+    )
+
+    app.run()
+
+    app.selectbox(key="rename_category_selection").set_value(
+        "Expense: Home → Electricity"
+    ).run()
+
+    app.text_input(
+        key=f"rename_category_name_{child_id}"
+    ).set_value("Utilities")
+
+    app.button(
+        key="FormSubmitter:rename_category_form-Rename Category"
+    ).click().run()
+
+    assert not app.exception
+
+    connection = connect(data_dir / "personalbudget.sqlite3")
+    try:
+        category = connection.execute(
+            "SELECT name, parent_id FROM categories WHERE id = ?",
+            (child_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert category["name"] == "Utilities"
+    assert category["parent_id"] == parent_id
+
+
+def test_rename_duplicate_category_displays_error(monkeypatch, tmp_path):
+    app, data_dir = run_app(monkeypatch, tmp_path)
+
+    create_test_category(data_dir, "Food")
+    shopping_id = create_test_category(data_dir, "Shopping")
+
+    app.run()
+
+    app.selectbox(key="rename_category_selection").set_value(
+        "Expense: Shopping"
+    ).run()
+
+    app.text_input(
+        key=f"rename_category_name_{shopping_id}"
+    ).set_value("Food")
+
+    app.button(
+        key="FormSubmitter:rename_category_form-Rename Category"
+    ).click().run()
+
+    assert not app.exception
+    assert len(app.error) > 0
+
+    connection = connect(data_dir / "personalbudget.sqlite3")
+    try:
+        category = connection.execute(
+            "SELECT name FROM categories WHERE id = ?",
+            (shopping_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert category["name"] == "Shopping"
+
+
+def test_rename_blank_category_displays_error(monkeypatch, tmp_path):
+    app, data_dir = run_app(monkeypatch, tmp_path)
+
+    category_id = create_test_category(data_dir, "Food")
+
+    app.run()
+
+    app.selectbox(key="rename_category_selection").set_value(
+        "Expense: Food"
+    ).run()
+
+    app.text_input(
+        key=f"rename_category_name_{category_id}"
+    ).set_value("   ")
+
+    app.button(
+        key="FormSubmitter:rename_category_form-Rename Category"
+    ).click().run()
+
+    assert not app.exception
+    assert len(app.error) > 0
+
+    connection = connect(data_dir / "personalbudget.sqlite3")
+    try:
+        category = connection.execute(
+            "SELECT name FROM categories WHERE id = ?",
+            (category_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert category["name"] == "Food"

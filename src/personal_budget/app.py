@@ -5,7 +5,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from personal_budget.categories import create_category
+from personal_budget.categories import create_category, rename_category
 from personal_budget.configuration import ConfigurationError, load_config
 from personal_budget.persistence.connection import DatabaseError, connect
 from personal_budget.persistence.migrations import migrate
@@ -123,53 +123,140 @@ elif page == "Categories":
                 child_status = "" if child["is_active"] else " (Inactive)"
                 st.markdown(f"  - {child['name']}{child_status}")
 
+
+
+    st.divider()
+    st.subheader("Rename Category")
+
+    category_options = [
+        {
+            "id": category["id"],
+            "name": category["name"],
+            "category_type": category["category_type"],
+            "parent_id": category["parent_id"],
+        }
+        for category in categories
+    ]
+
+    if not category_options:
+        st.caption("Create a category first before renaming one.")
+    else:
+        def format_category(category):
+            category_type_label = category["category_type"].title()
+
+            if category["parent_id"] is None:
+                return f"{category_type_label}: {category['name']}"
+
+            parent = next(
+                (
+                    item
+                    for item in categories
+                    if item["id"] == category["parent_id"]
+                ),
+                None,
+            )
+
+            parent_name = parent["name"] if parent else "Unknown parent"
+
+            return (
+                f"{category_type_label}: "
+                f"{parent_name} → {category['name']}"
+            )
+
+        selected_category = st.selectbox(
+            "Select Category to Rename:",
+            category_options,
+            format_func=format_category,
+            key="rename_category_selection",
+        )
+
+        with st.form("rename_category_form"):
+            new_category_name = st.text_input(
+                "New Category Name:",
+                value=selected_category["name"],
+                key=f"rename_category_name_{selected_category['id']}",
+            )
+
+            rename_submitted = st.form_submit_button("Rename Category")
+
+            if rename_submitted:
+                connection = connect(config.database_path)
+
+                try:
+                    rename_category(
+                        connection,
+                        selected_category["id"],
+                        new_category_name,
+                    )
+
+                    st.success("Category renamed successfully.")
+                    st.rerun()
+
+                except ValueError as exc:
+                    st.error(str(exc))
+
+                except DatabaseError:
+                    st.error("Could not rename the category.")
+
+                finally:
+                    connection.close()
+
+
+    st.divider()
+
     st.divider()
     st.subheader("Add Category")
 
-    with st.form("category_creation_form"):
+    # These selectors are outside the form so changes trigger
+    # an immediate rerun and can show/hide the parent selector.
+    category_type = st.selectbox(
+        "Category Type:",
+        ["Expense", "Income"],
+        key="category_type",
+    )
+
+    category_level = st.selectbox(
+        "Category Level:",
+        ["Top-level category", "Subcategory"],
+        key="category_level",
+    )
+
+    # Only active top-level categories of the selected type
+    # can be used as parents.
+    parent_options = [
+        {
+            "id": category["id"],
+            "name": category["name"],
+            "category_type": category["category_type"],
+        }
+        for category in active_parents
+        if category["category_type"] == category_type.lower()
+    ]
+
+    parent_id = None
+
+    if category_level == "Subcategory":
+        if parent_options:
+            parent_selection = st.selectbox(
+                "Parent Category:",
+                parent_options,
+                format_func=lambda category: category["name"],
+                key="parent_category",
+            )
+            parent_id = parent_selection["id"]
+        else:
+            st.warning(
+                "Create an active top-level category first "
+                "before adding a subcategory."
+            )
+
+    # The form contains only the name and submit button.
+    # clear_on_submit clears the name after submission.
+    with st.form("category_creation_form", clear_on_submit=True):
         category_name = st.text_input(
-            "Category name",
+            "Category Name:",
             key="category_name",
         )
-
-        category_type = st.selectbox(
-            "Category type",
-            ["Expense", "Income"],
-            key="category_type",
-        )
-
-        category_level = st.selectbox(
-            "Category level",
-            ["Top-level category", "Subcategory"],
-            key="category_level",
-        )
-
-        parent_options = [
-            {
-                "id": category["id"],
-                "name": category["name"],
-                "category_type": category["category_type"],
-            }
-            for category in active_parents
-            if category["category_type"] == category_type.lower()
-        ]
-
-        parent_id = None
-
-        if category_level == "Subcategory":
-            if parent_options:
-                parent_selection = st.selectbox(
-                    "Parent category",
-                    parent_options,
-                    format_func=lambda category: category["name"],
-                    key="parent_category",
-                )
-                parent_id = parent_selection["id"]
-            else:
-                st.warning(
-                    "Create an active top-level category first "
-                    "before adding a subcategory."
-                )
 
         submitted = st.form_submit_button("Add Category")
 

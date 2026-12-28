@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 
 from personal_budget.persistence.migrations import migrate
-from personal_budget.categories import create_category, deactivate_category
+from personal_budget.categories import create_category, deactivate_category, rename_category
 
 
 @pytest.fixture
@@ -243,3 +243,71 @@ def test_deactivate_category_does_not_delete_it(connection):
 def test_deactivating_unknown_category_is_rejected(connection):
     with pytest.raises(ValueError):
         deactivate_category(connection, 9999)
+
+
+def test_rename_category_updates_name(connection):
+    category_id = create_category(connection, "Food", "expense")
+
+    rename_category(connection, category_id, "Groceries")
+
+    category = connection.execute(
+        "SELECT name FROM categories WHERE id = ?",
+        (category_id,),
+    ).fetchone()
+
+    assert category["name"] == "Groceries"
+
+
+def test_rename_category_rejects_blank_name(connection):
+    category_id = create_category(connection, "Food", "expense")
+
+    with pytest.raises(ValueError, match="cannot be blank"):
+        rename_category(connection, category_id, "   ")
+
+    assert get_category(connection, category_id)["name"] == "Food"
+
+
+def test_rename_category_strips_whitespace(connection):
+    category_id = create_category(connection, "Food", "expense")
+
+    rename_category(connection, category_id, "  Groceries  ")
+
+    assert get_category(connection, category_id)["name"] == "Groceries"
+
+
+def test_rename_category_rejects_duplicate_top_level_name(connection):
+    create_category(connection, "Food", "expense")
+    category_id = create_category(connection, "Shopping", "expense")
+
+    with pytest.raises(ValueError):
+        rename_category(connection, category_id, "Food")
+
+    assert get_category(connection, category_id)["name"] == "Shopping"
+
+
+def test_rename_category_rejects_duplicate_subcategory(connection):
+    parent_id = create_category(connection, "Home", "expense")
+
+    create_category(connection, "Electricity", "expense", parent_id)
+    category_id = create_category(connection, "Water", "expense", parent_id)
+
+    with pytest.raises(ValueError):
+        rename_category(connection, category_id, "Electricity")
+
+    assert get_category(connection, category_id)["name"] == "Water"
+
+
+def test_rename_subcategory_preserves_parent_and_type(connection):
+    parent_id = create_category(connection, "Home", "expense")
+    category_id = create_category(
+        connection, "Electricity", "expense", parent_id
+    )
+
+    rename_category(connection, category_id, "Utilities")
+
+    category = get_category(connection, category_id)
+
+    assert category["name"] == "Utilities"
+    assert category["parent_id"] == parent_id
+    assert category["category_type"] == "expense"
+    assert category["id"] == category_id
