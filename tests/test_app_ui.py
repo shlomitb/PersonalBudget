@@ -12,7 +12,7 @@ APP_PATH = (
 
 
 def run_app():
-    return AppTest.from_file(str(APP_PATH)).run()
+    return AppTest.from_file(str(APP_PATH)).run(timeout=10)
 
 
 def test_app_renders_without_exception():
